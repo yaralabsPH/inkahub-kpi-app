@@ -9,6 +9,12 @@
  *
  * Scheduled from vercel.json crons ~23:55 local per location.
  *
+ * On/off switch: DAILY_DIGEST_SITES (comma-separated, e.g. "uk,us").
+ * Unset or blank = every site emails (the original behaviour). A site
+ * missing from the list, or "none", is skipped with 200 before any data
+ * read, even with force=1. dry=1 downloads still work. Change it in the
+ * Vercel project settings, then redeploy for it to take effect.
+ *
  * Every request (cron, manual rerun, download, diagnostics) must send
  * `Authorization: Bearer <CRON_SECRET>`. Vercel adds that header to
  * scheduled hits when CRON_SECRET is set; manual callers supply it
@@ -660,6 +666,17 @@ function resolveRecipientOverride(
   return { recipient };
 }
 
+/**
+ * Whether the scheduled email is switched on for `site`.
+ * Unset/blank DAILY_DIGEST_SITES keeps every site on.
+ */
+export function digestEnabledFor(site: string, raw: string | undefined): boolean {
+  const list = (raw ?? "").trim();
+  if (!list) return true;
+  const sites = new Set(list.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return sites.has(site);
+}
+
 /* ============================================================
  * Handler
  * ============================================================ */
@@ -759,6 +776,15 @@ export function createDigestHandler(deps: DigestDeps) {
     const location = (Array.isArray(locRaw) ? locRaw[0] : locRaw) ?? "au";
     if (!LOCATION_TZ[location]) {
       res.status(400).json({ error: `Unknown location "${location}"` });
+      return;
+    }
+    if (!req.query.dry && !digestEnabledFor(location, process.env.DAILY_DIGEST_SITES)) {
+      res.status(200).json({
+        ok: true,
+        skipped: "disabled",
+        location,
+        note: "This site is not in DAILY_DIGEST_SITES; email suppressed.",
+      });
       return;
     }
     const site = location as ReportSite;

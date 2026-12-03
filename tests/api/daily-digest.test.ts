@@ -173,6 +173,7 @@ const AUTH = { authorization: `Bearer ${SECRET}` };
 const ENV_KEYS = [
   "CRON_SECRET", "REPORT_RECIPIENT", "REPORT_RECIPIENT_ALLOWLIST", "RESEND_API_KEY", "FROM_EMAIL",
   "VITE_SUPABASE_URL", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "VITE_SUPABASE_ANON_KEY",
+  "DAILY_DIGEST_SITES",
 ] as const;
 type EnvKey = typeof ENV_KEYS[number];
 let envSnapshot: Partial<Record<EnvKey, string | undefined>> = {};
@@ -754,6 +755,75 @@ describe("daily-digest authorized reports (compatibility)", () => {
     expect(env.json).toHaveProperty("RESEND_API_KEY");
     expect(resendCalls()).toHaveLength(0);
     expect(h.createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("daily-digest DAILY_DIGEST_SITES switch", () => {
+  beforeEach(() => {
+    mockResendOk();
+  });
+
+  for (const value of [undefined, "", "   "]) {
+    it(`sends for every site when DAILY_DIGEST_SITES is ${JSON.stringify(value)}`, async () => {
+      setEnv({ DAILY_DIGEST_SITES: value });
+      for (const loc of ["au", "uk", "us"]) {
+        seedActivity(loc, DAY);
+        const out = await call({ headers: AUTH, query: { location: loc, date: DAY } });
+        expect(out.status).toBe(200);
+      }
+      expect(resendCalls()).toHaveLength(3);
+    });
+  }
+
+  it("skips a site left out of the list without reading data or emailing", async () => {
+    setEnv({ DAILY_DIGEST_SITES: "uk, US" });
+    seedActivity("au", DAY);
+    const out = await call({ headers: AUTH, query: { location: "au", date: DAY } });
+    expect(out.status).toBe(200);
+    expect(out.headers["cache-control"]).toBe("no-store");
+    expect(out.json).toEqual({
+      ok: true,
+      skipped: "disabled",
+      location: "au",
+      note: "This site is not in DAILY_DIGEST_SITES; email suppressed.",
+    });
+    expect(h.createClient).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still sends for sites in the list (case and spaces ignored)", async () => {
+    setEnv({ DAILY_DIGEST_SITES: " uk, US " });
+    for (const loc of ["uk", "us"]) {
+      seedActivity(loc, DAY);
+      const out = await call({ headers: AUTH, query: { location: loc, date: DAY } });
+      expect(out.status).toBe(200);
+    }
+    expect(resendCalls()).toHaveLength(2);
+  });
+
+  it("none turns every site off, even with force=1", async () => {
+    setEnv({ DAILY_DIGEST_SITES: "none" });
+    for (const loc of ["au", "uk", "us"]) {
+      seedActivity(loc, DAY);
+      const out = await call({ headers: AUTH, query: { location: loc, date: DAY, force: "1" } });
+      expect(out.json).toMatchObject({ skipped: "disabled", location: loc });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still allows dry=1 downloads for a switched-off site", async () => {
+    setEnv({ DAILY_DIGEST_SITES: "none" });
+    seedActivity("au", DAY);
+    const out = await call({ headers: AUTH, query: { location: "au", date: DAY, dry: "1" } });
+    expect(out.status).toBe(200);
+    expect(Buffer.isBuffer(out.sent)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps auth (401) and unknown-location (400) ahead of the switch", async () => {
+    setEnv({ DAILY_DIGEST_SITES: "none" });
+    expect((await call({ headers: {}, query: { location: "au" } })).status).toBe(401);
+    expect((await call({ headers: AUTH, query: { location: "mars" } })).status).toBe(400);
   });
 });
 
